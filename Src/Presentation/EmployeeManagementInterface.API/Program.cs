@@ -1,3 +1,4 @@
+
 using EmployeeManagement.Application.Dto.EmployeeDtos;
 using EmployeeManagement.Application.Exceptions.CustomExceptionMiddleware;
 using EmployeeManagement.Application.Extensions;
@@ -7,104 +8,211 @@ using EmployeeManagement.Domain.Entities;
 using EmployeeManagement.Domain.Interfaces;
 using EmployeeManagement.Infrastructure.Extension;
 using EmployeeManagement.Infrastructure.Persistence;
+
 using FluentValidation;
+
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
+
 using NLog.Web;
+
+using System.Security.Claims;
 using System.Text;
+
 var builder = WebApplication.CreateBuilder(args);
 
+// --------------------------------------------------
+// 1. Fluent Validation
+// --------------------------------------------------
+
 builder.Services.AddValidatorsFromAssembly(typeof(Program).Assembly);
+
+builder.Services.AddValidatorsFromAssemblyContaining<EmployeeDtoValidator>();
+
+builder.Services.AddScoped<IValidator<EmployeeDto>, EmployeeDtoValidator>();
+
+// --------------------------------------------------
+// 2. MediatR
+// --------------------------------------------------
+
 builder.Services.AddMediatR(cfg =>
 {
-    cfg.RegisterServicesFromAssembly(typeof(GetEmployeeByEmailIdQuery).Assembly);
+    cfg.RegisterServicesFromAssembly(
+        typeof(GetEmployeeByEmailIdQuery).Assembly);
 });
+
+// --------------------------------------------------
+// 3. Controllers
+// --------------------------------------------------
 
 builder.Services.AddControllers();
 
-string constr = builder.Configuration.GetConnectionString("DbConnection");
+// --------------------------------------------------
+// 4. SQL Server Database Configuration
+// --------------------------------------------------
+
+string constr = builder.Configuration.GetConnectionString("DbConnection")
+    ?? throw new InvalidOperationException(
+        "DbConnection is missing from configuration.");
+
 builder.Services.AddDbContext<EmployeeManagementContext>(options =>
 {
-    options.UseSqlServer(constr, sqloptions => sqloptions.EnableRetryOnFailure(
-
-        maxRetryCount: 5,              // number of retries
-            maxRetryDelay: TimeSpan.FromSeconds(10), // delay between retries
-            errorNumbersToAdd: null));
+    options.UseSqlServer(constr, sqloptions =>
+    {
+        sqloptions.EnableRetryOnFailure(
+            maxRetryCount: 5,
+            maxRetryDelay: TimeSpan.FromSeconds(10),
+            errorNumbersToAdd: null);
+    });
 }, ServiceLifetime.Scoped);
-//IOC
+
+// --------------------------------------------------
+// 5. NLog Configuration
+// --------------------------------------------------
+
 builder.Host.UseNLog();
+
 builder.Services.AddLogging(loggingbuilders =>
 {
     loggingbuilders.ClearProviders();
     loggingbuilders.AddNLogWeb();
 });
 
+// --------------------------------------------------
+// 6. Dependency Injection
+// --------------------------------------------------
+
 builder.Services.EmployeeManagementDependencies();
+
 builder.Services.AddInfaDependencies(constr);
 
-//Addind JWT Authentication
-builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+// --------------------------------------------------
+// 7. JWT Configuration
+// --------------------------------------------------
+
+var jwtSettings = builder.Configuration
+    .GetSection("JsonWebTokenKeys");
+
+var secretKey = jwtSettings["IssuerSigningKey"]
+    ?? throw new InvalidOperationException(
+        "JWT signing key is missing.");
+
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
     {
-        options.TokenValidationParameters = new TokenValidationParameters
-        {
-            ValidateIssuer = true,
-            ValidateAudience = true,
-            ValidateLifetime = true,
-            ValidateIssuerSigningKey = true,
-            IssuerSigningKey = new SymmetricSecurityKey(
-                Encoding.UTF8.GetBytes("superSecretKey@3456543hfjklsujhfkgflglfj"))
-        };
+        options.TokenValidationParameters =
+            new TokenValidationParameters
+            {
+                ValidateIssuerSigningKey = true,
+
+                IssuerSigningKey = new SymmetricSecurityKey(
+                    Encoding.UTF8.GetBytes(secretKey)),
+
+                ValidateIssuer = true,
+                ValidIssuer = jwtSettings["ValidIssuer"],
+
+                ValidateAudience = true,
+                ValidAudience = jwtSettings["ValidAudience"],
+
+                ValidateLifetime = true,
+                RequireExpirationTime = true,
+
+                ClockSkew = TimeSpan.Zero,
+
+                RoleClaimType = ClaimTypes.Role,
+                NameClaimType = ClaimTypes.NameIdentifier
+            };
     });
-//Adding Role
-builder.Services.AddAuthorization(options => { options.AddPolicy("AdminOnly", policy => policy.RequireRole("Admin")); });
 
-//JWT ends
+// --------------------------------------------------
+// 9. Role-Based Authorization
+// --------------------------------------------------
 
-//Add Policy
-builder.Services.AddCors(options =>
+builder.Services.AddAuthorization(options =>
 {
-    options.AddPolicy("EnableCORS", builder =>
+    // Only Admin
+    options.AddPolicy("AdminOnly", policy =>
     {
-        builder.AllowAnyOrigin()
-        .AllowAnyHeader()
-        .AllowAnyMethod();
+        policy.RequireAuthenticatedUser();
+        policy.RequireRole("Admin");
+    });
+
+    // Admin OR Manager
+    options.AddPolicy("ManagerOrAdmin", policy =>
+    {
+        policy.RequireAuthenticatedUser();
+        policy.RequireRole("Admin", "Manager");
+    });
+
+    // Admin OR Manager OR User
+    options.AddPolicy("AllEmployees", policy =>
+    {
+        policy.RequireAuthenticatedUser();
+        policy.RequireRole("Admin", "Manager", "User");
     });
 });
 
+// --------------------------------------------------
+// 10. CORS Configuration
+// --------------------------------------------------
+
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("EnableCORS", policy =>
+    {
+        policy.AllowAnyOrigin()
+              .AllowAnyHeader()
+              .AllowAnyMethod();
+    });
+});
+
+// --------------------------------------------------
+// 11. Swagger Configuration
+// --------------------------------------------------
 
 builder.Services.AddEndpointsApiExplorer();
 
-
-// Add services to the container.
-// Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApi();
+
 builder.Services.AddSwaggerGen();
 
-
-// Replaces manual registration for every single DTO
-builder.Services.AddValidatorsFromAssemblyContaining<EmployeeDtoValidator>();
-
-builder.Services.AddScoped<IValidator<EmployeeDto>, EmployeeDtoValidator>();
+// --------------------------------------------------
+// 12. Build Application
+// --------------------------------------------------
 
 var app = builder.Build();
-ExceptionHandlerMiddlewareExtensions.UseCustomExceptionHandMethod(app);
-// Configure the HTTP request pipeline.
+
+// --------------------------------------------------
+// 13. Custom Exception Middleware
+// --------------------------------------------------
+
+ExceptionHandlerMiddlewareExtensions
+    .UseCustomExceptionHandMethod(app);
+
+// --------------------------------------------------
+// 14. HTTP Request Pipeline
+// --------------------------------------------------
+
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
-
 }
-app.UseSwagger();   // Serves the JSON endpoint
+
+app.UseSwagger();
+
 app.UseSwaggerUI();
-app.UseCors("AdminOnly");
-app.UseCors("EnableCORS");
+
 app.UseHttpsRedirection();
-app.UseAuthentication(); // Must be before UseAuthorization
+
+app.UseCors("EnableCORS");
+
+// Authentication must execute before Authorization
+app.UseAuthentication();
+
 app.UseAuthorization();
+
 app.MapControllers();
+
 app.Run();
-
-

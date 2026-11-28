@@ -50,8 +50,12 @@ namespace EmployeeManagement.Infrastructure.Persistence.Repositories
 
         async Task<Employee> IEmployeeRepository.UpdateEmployeeAsync(Employee employee, CancellationToken cancellationToken=default)
         {
-            _context.Employees.Update(employee);   // Marks entity as Modified
-            await _context.SaveChangesAsync();
+            try {
+                _context.Employees.Update(employee);   // Marks entity as Modified
+                await _context.SaveChangesAsync();
+            }
+            catch (Exception e){ }
+            
             return employee;
         }
 

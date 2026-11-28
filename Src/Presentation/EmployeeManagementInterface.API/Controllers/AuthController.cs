@@ -34,22 +34,22 @@ namespace EmployeeManagementInterface.API.Controllers
                 return BadRequest("Invalid client request");
             }
 
-            var user = _employeeManagementContext.Employees
-    .Join(_employeeManagementContext.Users,
-        e => e.EmpId,
-        u => u.EmpId,
-        (e, u) => new { e, u })
-    .Where(x => x.e.EmailId == loginModel.Username &&
-                x.e.Password == loginModel.Password &&
-                x.e.IsActive == "1")
-    .Select(x => new
-    {
-        x.e.EmpId,
-        x.e.EmailId,
-        x.u.IsActive,
-        x.u.UserTypeId
-    })
-    .FirstOrDefault();
+            var user = (from e in _employeeManagementContext.Employees
+                        join u in _employeeManagementContext.Users
+                            on e.EmpId equals u.EmpId
+                        join ur in _employeeManagementContext.UserRoles
+                            on u.UserTypeId equals ur.Id // Update column names if different
+                        where e.EmailId == loginModel.Username &&
+                              e.Password == loginModel.Password &&
+                              e.IsActive == "1"
+                        select new
+                        {
+                            e.EmpId,
+                            e.EmailId,
+                            u.IsActive,
+                            u.UserTypeId,
+                            ur. UserType// Update to your actual role column name
+                        }).FirstOrDefault();
 
             if (user is null)
                 return BadRequest("Invalid username or password");
@@ -61,7 +61,7 @@ namespace EmployeeManagementInterface.API.Controllers
             var claims = new List<Claim>
         {
             new Claim(ClaimTypes.Name, loginModel.Username),
-            new Claim(ClaimTypes.Role, user.UserTypeId?.ToString())
+            new Claim(ClaimTypes.Role, user.UserType?.ToString())
         };
             var accessToken = _tokenService.GenerateAccessToken(claims);
             var refreshToken = _tokenService.GenerateRefreshToken();
@@ -79,7 +79,7 @@ namespace EmployeeManagementInterface.API.Controllers
             {
                 Token = accessToken,
                 RefreshToken = refreshToken,
-                Role = user?.UserTypeId.ToString()
+                Role = user?.UserType
             });
         }
        

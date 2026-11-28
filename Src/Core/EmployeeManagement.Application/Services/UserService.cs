@@ -17,9 +17,14 @@ namespace EmployeeManagement.Application.Services
 
         async Task<User?> IUserRepository.CreateUser(User user, CancellationToken cancellationToken)
         {
+            try { 
             _context.Users.Add(user);
             await _context.SaveChangesAsync();
-            
+            }
+            catch (Exception ex)
+            {
+               var t= ex.Message;
+            }
             return user;
         }
 

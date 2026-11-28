@@ -7,9 +7,11 @@ using EmployeeManagementInterface.API.Attributes;
 using EmployeeManagementInterface.API.ModelsView;
 using FluentValidation;
 using MediatR;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using System.ComponentModel.DataAnnotations;
+using System.Security.Claims;
 
 namespace EmployeeManagementInterface.API.Controllers
 {
@@ -26,7 +28,6 @@ namespace EmployeeManagementInterface.API.Controllers
             _validator = validator ?? throw new ArgumentNullException(nameof(validator));
             _iLogger = iLogger;
         }
-        [Role("1","2")]
         [HttpGet("EmployeeByEmailId")]
         public async Task<IActionResult> Get([FromQuery] string emailAddress)
         {
@@ -38,6 +39,7 @@ namespace EmployeeManagementInterface.API.Controllers
 
             return employeeResult.IsSuccess? Ok(employeeResult.Value): BadRequest(employeeResult.Error);
         }
+        
         [HttpGet("Timesheet")]
         public async Task<IActionResult> GetUsersTimesheet([FromQuery] TimesheetModel request)
         {
@@ -45,7 +47,9 @@ namespace EmployeeManagementInterface.API.Controllers
 
             return employeeResult.IsSuccess ? Ok(employeeResult.Value) : BadRequest(employeeResult.Error);
         }
+        [Authorize(Policy = "AllEmployees")]
         [HttpPost("AddTime")]
+
         public async Task<IActionResult> AddTime(AddUserTimeDto request)
         {
             var validatAddTimeDto=_validator.Validate(request);  // Fluent Validation Applied
@@ -53,6 +57,7 @@ namespace EmployeeManagementInterface.API.Controllers
             {
                 return BadRequest(validatAddTimeDto);
             }
+            var role = User.FindFirstValue(ClaimTypes.Role);
 
             var employeeResult = await _mediator.Send(new AddUserTimeCommand(request));
 

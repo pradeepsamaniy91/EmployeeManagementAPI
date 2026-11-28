@@ -1,7 +1,6 @@
 ﻿using EmployeeManagement.Domain.Interfaces;
+using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
-using System;
-using System.Collections.Generic;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -11,50 +10,100 @@ namespace EmployeeManagement.Infrastructure.Persistence.Repositories
 {
     public class TokenService : ITokenService
     {
-        public string GenerateAccessToken(IEnumerable<Claim> claims)
-        {
-            var secretKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes("superSecretKey@3456543hfjklsujhfkgflglfj"));
-            var signinCredentials = new SigningCredentials(secretKey, SecurityAlgorithms.HmacSha256);
+        private readonly IConfiguration _configuration;
 
-            var tokeOptions = new JwtSecurityToken(
-                issuer: "http://localhost:5072/",
-                audience: "http://localhost:5072/",
+        public TokenService(IConfiguration configuration)
+        {
+            _configuration = configuration;
+        }
+        string ITokenService.GenerateAccessToken(IEnumerable<Claim> claims)
+        {
+            var settings = _configuration.GetSection(
+                "JsonWebTokenKeys");
+
+            var secretKey = settings["IssuerSigningKey"]
+                ?? throw new InvalidOperationException(
+                    "JWT signing key is missing.");
+
+            var issuer = settings["ValidIssuer"];
+            var audience = settings["ValidAudience"];
+
+            var key = new SymmetricSecurityKey(
+                Encoding.UTF8.GetBytes(secretKey));
+
+            var credentials = new SigningCredentials(
+                key,
+                SecurityAlgorithms.HmacSha256);
+
+            var token = new JwtSecurityToken(
+                issuer: issuer,
+                audience: audience,
                 claims: claims,
-                expires: DateTime.Now.AddMinutes(5),
-                signingCredentials: signinCredentials
+                expires: DateTime.UtcNow.AddMinutes(30),
+                signingCredentials: credentials
             );
 
-            var tokenString = new JwtSecurityTokenHandler().WriteToken(tokeOptions);
-            return tokenString;
+            return new JwtSecurityTokenHandler()
+                .WriteToken(token);
         }
 
-        public string GenerateRefreshToken()
+        string ITokenService.GenerateRefreshToken()
         {
             var randomNumber = new byte[32];
-            using (var rng = RandomNumberGenerator.Create())
-            {
-                rng.GetBytes(randomNumber);
-                return Convert.ToBase64String(randomNumber);
-            }
+
+            using var rng = RandomNumberGenerator.Create();
+            rng.GetBytes(randomNumber);
+
+            return Convert.ToBase64String(randomNumber);
         }
 
         public ClaimsPrincipal GetPrincipalFromExpiredToken(string token)
         {
+            var settings = _configuration.GetSection("JsonWebTokenKeys");
+
+            var secretKey = settings["IssuerSigningKey"]
+                ?? throw new InvalidOperationException(
+                    "JWT signing key is missing.");
+
+            var issuer = settings["ValidIssuer"];
+            var audience = settings["ValidAudience"];
+
             var tokenValidationParameters = new TokenValidationParameters
             {
-                ValidateAudience = false, //you might want to validate the audience and issuer depending on your use case
-                ValidateIssuer = false,
+                ValidateIssuer = true,
+                ValidIssuer = issuer,
+
+                ValidateAudience = true,
+                ValidAudience = audience,
+
                 ValidateIssuerSigningKey = true,
-                IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes("superSecretKey@3456543hfjklsujhfkgflglfj")),
-                ValidateLifetime = false //here we are saying that we don't care about the token's expiration date
+                IssuerSigningKey = new SymmetricSecurityKey(
+                    Encoding.UTF8.GetBytes(secretKey)),
+
+                // Allow expired access tokens during refresh validation.
+                ValidateLifetime = false,
+
+                RoleClaimType = ClaimTypes.Role,
+                NameClaimType = ClaimTypes.NameIdentifier
             };
 
             var tokenHandler = new JwtSecurityTokenHandler();
+
             SecurityToken securityToken;
-            var principal = tokenHandler.ValidateToken(token, tokenValidationParameters, out securityToken);
-            var jwtSecurityToken = securityToken as JwtSecurityToken;
-            if (jwtSecurityToken == null || !jwtSecurityToken.Header.Alg.Equals(SecurityAlgorithms.HmacSha256, StringComparison.InvariantCultureIgnoreCase))
+
+            var principal = tokenHandler.ValidateToken(
+                token,
+                tokenValidationParameters,
+                out securityToken);
+
+            if (securityToken is not JwtSecurityToken jwtSecurityToken ||
+                !string.Equals(
+                    jwtSecurityToken.Header.Alg,
+                    SecurityAlgorithms.HmacSha256,
+                    StringComparison.OrdinalIgnoreCase))
+            {
                 throw new SecurityTokenException("Invalid token");
+            }
 
             return principal;
         }
